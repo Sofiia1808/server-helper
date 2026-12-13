@@ -18,7 +18,7 @@ SYSTEM = (
     "діагностики для адміністратора. Відповідай українською і ЛИШЕ JSON у форматі "
     '{"category": "...", "priority": N, "summary": "...", "steps": ["...", "..."]}'
 )
-MODELS = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-flash-lite-latest"]
+MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.5-flash-lite"]
 EXAMPLES = [
     "На srv-db-02 закінчилось місце на диску /var, PostgreSQL перестав приймати записи, CRM не зберігає замовлення.",
     "Веб-сервер srv-web-01 відповідає по 8–10 секунд, у журналі nginx багато помилок 502 з 9:00.",
@@ -38,25 +38,52 @@ def get_key():
     return key or st.session_state.get("user_key", "")
 
 
+# Моделі Flash за замовчуванням спершу «обмірковують» відповідь (thinking), що додає десятки секунд.
+# Для класифікації звернення це не потрібно, тому вимикаємо: Gemini 3 — thinkingLevel=minimal,
+# Gemini 2.5 — thinkingBudget=0; якщо модель не приймає параметр (HTTP 400), пробуємо наступний варіант.
+FAST_VARIANTS = [{"thinkingConfig": {"thinkingLevel": "minimal"}}, {"thinkingConfig": {"thinkingBudget": 0}}, {}]
+
+
+@st.cache_resource
+def _gemini_choice():
+    """Спільна для всіх відвідувачів пам'ять: яка модель і який варіант налаштувань спрацювали востаннє."""
+    return {"model": None, "extra": None}
+
+
 def ask_gemini(text, key, temperature):
+    choice = _gemini_choice()
+    order = ([choice["model"]] if choice["model"] else []) + [m for m in MODELS if m != choice["model"]]
     last = None
-    for m in MODELS:
-        t = time.time()
-        r = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
-            headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-            json={"system_instruction": {"parts": [{"text": SYSTEM}]},
-                  "contents": [{"role": "user", "parts": [{"text": text}]}],
-                  "generationConfig": {"temperature": temperature, "responseMimeType": "application/json"}},
-            timeout=60)
-        if r.status_code in (404, 429, 500, 503):          # модель недоступна / перевантажена → наступна
-            last = f"{m}: HTTP {r.status_code}"
-            continue
-        if r.status_code in (400, 401, 403):
-            raise RuntimeError("Ключ Gemini недійсний або не має доступу (HTTP %d)." % r.status_code)
-        r.raise_for_status()
-        out = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-        return out, m, time.time() - t
+    for m in order:
+        variants = [choice["extra"]] if m == choice["model"] and choice["extra"] is not None else FAST_VARIANTS
+        for extra in variants:
+            t = time.time()
+            try:
+                r = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent",
+                    headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                    json={"system_instruction": {"parts": [{"text": SYSTEM}]},
+                          "contents": [{"role": "user", "parts": [{"text": text}]}],
+                          "generationConfig": {"temperature": temperature, "responseMimeType": "application/json",
+                                               **extra}},
+                    timeout=30)
+            except requests.exceptions.RequestException as e:
+                last = f"{m}: {type(e).__name__}"
+                break
+            if r.status_code == 400 and extra:              # параметр thinking не підтримується → інший варіант
+                continue
+            if r.status_code in (404, 429, 500, 503):       # модель недоступна / перевантажена → наступна модель
+                last = f"{m}: HTTP {r.status_code}"
+                break
+            if r.status_code in (400, 401, 403):
+                raise RuntimeError("Ключ Gemini недійсний або не має доступу (HTTP %d)." % r.status_code)
+            r.raise_for_status()
+            parts = r.json()["candidates"][0]["content"]["parts"]
+            out = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            choice["model"], choice["extra"] = m, extra
+            return out, m, time.time() - t
+        if choice["model"] == m:                            # запам'ятована модель перестала працювати
+            choice["model"], choice["extra"] = None, None
     raise RuntimeError(f"Усі моделі Gemini зараз недоступні ({last}). Спробуйте пізніше.")
 
 
