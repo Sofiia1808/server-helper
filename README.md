@@ -3,6 +3,8 @@
 Вебзастосунок на Streamlit, що об'єднує практичні заняття з дисципліни «Інтелектуальні технології»
 (ІСТ-26м, варіант 3) в одну систему підтримки адміністратора серверного парку.
 
+**🌐 Сайт онлайн: https://server-assistant-ist26.streamlit.app**
+
 | Розділ | ПЗ | Метод | Що вводить користувач |
 |---|---|---|---|
 | Діагностика стану сервера | ПЗ2 | MLP-класифікатор | 10 показників моніторингу або CSV |
@@ -20,6 +22,8 @@ python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python -m streamlit run app.py
 ```
+
+На macOS / Linux замість `.venv\Scripts\python` пишіть `.venv/bin/python`.
 
 Сайт відкриється на http://localhost:8501.
 
